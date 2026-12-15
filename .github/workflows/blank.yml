@@ -1,4 +1,4 @@
-name: Build iOS Adds APK
+name: Build Android APK
 
 on:
   push:
@@ -10,53 +10,124 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Unzip the project
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract ZIP project
+        shell: bash
         run: |
-          ZIP=$(ls iOSAdds*.zip 2>/dev/null | sort -V | tail -n 1)
+          set -e
+
+          ZIP=$(find . -maxdepth 1 -type f -iname "*.zip" | sort | head -n 1)
+
           if [ -z "$ZIP" ]; then
-            echo "::error::iOSAdds.zip not found in the repository root"
+            echo "::error::No ZIP file found in repository root"
             exit 1
           fi
-          echo "Using $ZIP"
-          rm -rf project
-          unzip -q "$ZIP" -d project
-          test -f project/settings.gradle
 
-      - uses: actions/setup-java@v4
+          echo "Found ZIP: $ZIP"
+
+          rm -rf project
+          mkdir -p project
+
+          unzip -q "$ZIP" -d project
+
+          SETTINGS=$(find project -type f \( \
+            -name "settings.gradle" -o \
+            -name "settings.gradle.kts" \
+          \) | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::No Gradle settings file found inside ZIP"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Detected project directory: $PROJECT_DIR"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
 
       - name: Prepare Android SDK
+        shell: bash
         run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          set -e
 
-      - name: Build release APK
-        working-directory: project
-        run: gradle --no-daemon assembleRelease
+          SDKMANAGER=$(find "$ANDROID_HOME" -type f \
+            -name sdkmanager | head -n 1)
 
-      - name: Collect APK
-        run: cp project/app/build/outputs/apk/release/app-release.apk iOSAdds.apk
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
 
-      - uses: actions/upload-artifact@v4
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Build Release APK
+        shell: bash
+        run: |
+          set -e
+
+          cd "$PROJECT_DIR"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleRelease
+          else
+            gradle --no-daemon assembleRelease
+          fi
+
+      - name: Collect APK files
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p output
+
+          find "$PROJECT_DIR" -type f \
+            -path "*/build/outputs/apk/release/*.apk" \
+            -exec cp {} output/ \;
+
+          if [ -z "$(ls output/*.apk 2>/dev/null)" ]; then
+            echo "::error::No release APK was generated"
+            exit 1
+          fi
+
+          ls -lh output/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: iOSAdds
-          path: iOSAdds.apk
+          name: Android-APK
+          path: output/*.apk
+          if-no-files-found: error
 
-      - name: Publish release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: iOS Adds build ${{ github.run_number }}
-          body: Signed APK. Enable in LSPosed (scope System UI and One UI Home) and reboot.
-          files: iOSAdds.apk
+          tag_name: build-${{ github.run_number }}-${{ github.run_attempt }}
+          name: Android APK Build ${{ github.run_number }}
+          body: |
+            Automated Android APK build.
+
+            Generated from the ZIP project uploaded to the repository.
+          files: output/*.apk
           make_latest: true 
