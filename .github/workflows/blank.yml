@@ -1,3 +1,4 @@
+
 name: Build Vulkan INT64 Probe
 
 on:
@@ -11,6 +12,10 @@ jobs:
   build:
     runs-on: ubuntu-22.04
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,26 +26,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: "latest"
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
-
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          set -e
-
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;26.1.10909125" \
-            "cmake;3.22.1"
-
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -48,6 +34,32 @@ jobs:
             python3 \
             glslang-tools \
             spirv-tools
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -e
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found at $SDKMANAGER"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;26.1.10909125" \
+            "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
 
       - name: Extract ZIP temporarily
         shell: bash
@@ -57,11 +69,11 @@ jobs:
           ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: ZIP file not found in repository root."
+            echo "ERROR: ZIP file not found."
             exit 1
           fi
 
-          echo "ZIP found: $ZIP_FILE"
+          echo "ZIP: $ZIP_FILE"
 
           mkdir -p "$RUNNER_TEMP/probe-project"
 
@@ -91,17 +103,12 @@ jobs:
           cd "$PROJECT_DIR"
 
           if [ ! -f "tools/gen_shaders.py" ]; then
-            echo "ERROR: tools/gen_shaders.py not found."
+            echo "ERROR: Shader generator not found."
             find . -maxdepth 4 -type f
             exit 1
           fi
 
           python3 tools/gen_shaders.py
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
 
       - name: Build APK
         shell: bash
@@ -125,7 +132,7 @@ jobs:
             -print -quit)"
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated."
+            echo "ERROR: APK not found."
             find "$PROJECT_DIR" -type f
             exit 1
           fi
