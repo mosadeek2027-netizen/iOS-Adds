@@ -222,8 +222,6 @@ jobs:
           test -f "$GITHUB_WORKSPACE/scripts/build-apk.sh"
           test -f "$GITHUB_WORKSPACE/gpu/sources.lock"
           echo "Extracted iDroid source from: ${zips[0]}"
-        with:
-          fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
 
       - name: Toolchains
         run: |
