@@ -23,8 +23,24 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: "latest"
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
 
-      - name: Install build dependencies
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -e
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;26.1.10909125" \
+            "cmake;3.22.1"
+
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -33,22 +49,15 @@ jobs:
             glslang-tools \
             spirv-tools
 
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;26.1.10909125" \
-            "cmake;3.22.1"
-
       - name: Extract ZIP temporarily
         shell: bash
         run: |
           set -e
 
-          ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)"
+          ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: No ZIP file found in repository root."
+            echo "ERROR: ZIP file not found in repository root."
             exit 1
           fi
 
@@ -56,10 +65,11 @@ jobs:
 
           mkdir -p "$RUNNER_TEMP/probe-project"
 
-          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/probe-project"
+          unzip -o "$ZIP_FILE" -d "$RUNNER_TEMP/probe-project"
 
           SETTINGS_FILE="$(find "$RUNNER_TEMP/probe-project" \
-            -type f \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
+            -type f \
+            \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
             -print -quit)"
 
           if [ -z "$SETTINGS_FILE" ]; then
@@ -74,11 +84,10 @@ jobs:
 
           echo "Project directory: $PROJECT_DIR"
 
-      - name: Verify project files
+      - name: Generate shaders
         shell: bash
         run: |
           set -e
-
           cd "$PROJECT_DIR"
 
           if [ ! -f "tools/gen_shaders.py" ]; then
@@ -87,32 +96,25 @@ jobs:
             exit 1
           fi
 
-          echo "Gradle project and shader generator found."
-
-      - name: Generate shaders
-        shell: bash
-        run: |
-          set -e
-
-          cd "$PROJECT_DIR"
-
           python3 tools/gen_shaders.py
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
 
       - name: Build APK
         shell: bash
         run: |
           set -e
-
           cd "$PROJECT_DIR"
-
-          gradle --version
 
           gradle \
             --no-daemon \
             --stacktrace \
             assembleDebug
 
-      - name: Find APK
+      - name: Collect APK
         shell: bash
         run: |
           set -e
@@ -131,8 +133,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/probe-output"
 
           cp "$APK" "$RUNNER_TEMP/probe-output/vk-int64-probe.apk"
-
-          echo "APK copied successfully."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
