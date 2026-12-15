@@ -17,18 +17,35 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Locate project root
+        id: project
+        shell: bash
+        run: |
+          if [ -f "vkprobe/settings.gradle" ] && [ -f "vkprobe/tools/gen_shaders.py" ]; then
+            echo "root=vkprobe" >> "$GITHUB_OUTPUT"
+            echo "Project located in vkprobe/"
+          elif [ -f "settings.gradle" ] && [ -f "tools/gen_shaders.py" ]; then
+            echo "root=." >> "$GITHUB_OUTPUT"
+            echo "Project located in repository root"
+          else
+            echo "ERROR: Project files were not found."
+            echo "Repository contents:"
+            find . -maxdepth 4 -type f | sort
+            exit 1
+          fi
+
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install shader compiler
+      - name: Install shader tools
         run: |
           sudo apt-get update
           sudo apt-get install -y glslang-tools spirv-tools
 
-      - name: Setup Android SDK, NDK and CMake
+      - name: Setup Android SDK components
         run: |
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 
@@ -41,6 +58,7 @@ jobs:
             "cmake;3.22.1"
 
       - name: Compile GLSL shaders
+        working-directory: ${{ steps.project.outputs.root }}
         run: |
           python3 tools/gen_shaders.py
 
@@ -50,10 +68,12 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Android APK
+        working-directory: ${{ steps.project.outputs.root }}
         run: |
           gradle --no-daemon --stacktrace assembleDebug
 
       - name: Build ARM64 command-line probe
+        working-directory: ${{ steps.project.outputs.root }}
         run: |
           NDK="$ANDROID_SDK_ROOT/ndk/26.1.10909125"
 
@@ -69,15 +89,19 @@ jobs:
           cmake --build build-exe --parallel 2
 
       - name: Verify build outputs
+        working-directory: ${{ steps.project.outputs.root }}
         run: |
           test -f app/build/outputs/apk/debug/app-debug.apk
           test -f build-exe/vk_int64_probe
 
-          echo "APK and ARM64 executable were generated."
+          echo "APK generated:"
           ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+          echo "ARM64 executable generated:"
           ls -lh build-exe/vk_int64_probe
 
       - name: Collect artifacts
+        working-directory: ${{ steps.project.outputs.root }}
         run: |
           mkdir -p out
 
@@ -91,6 +115,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vk-int64-probe
-          path: out/
+          path: ${{ steps.project.outputs.root }}/out/
           if-no-files-found: error
           retention-days: 7
