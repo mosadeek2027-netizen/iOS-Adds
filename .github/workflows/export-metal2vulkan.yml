@@ -6,7 +6,7 @@ on:
       idroid_repository:
         description: 'iDroid GitHub repository (owner/repo)'
         required: false
-        default: ''
+        default: 'mosadeek2027-netizen/iOS-Adds'
         type: string
       idroid_ref:
         description: 'Branch, tag, or commit of the iDroid repository (leave empty for default branch)'
@@ -26,36 +26,57 @@ jobs:
       - name: Check out the selected iDroid repository
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.idroid_repository || github.repository }}
+          repository: ${{ inputs.idroid_repository || 'mosadeek2027-netizen/iOS-Adds' }}
           ref: ${{ inputs.idroid_ref }}
           path: idroid-src
           fetch-depth: 1
+
+      - name: Extract iDroid source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$GITHUB_WORKSPACE/idroid-src/iDroid-0.9-Mali-G68-Experimental.zip"
+          if [[ ! -f "$ARCHIVE" ]]; then
+            echo "ERROR: Expected iDroid archive was not found: $ARCHIVE" >&2
+            echo 'Repository contents:' >&2
+            find "$GITHUB_WORKSPACE/idroid-src" -maxdepth 2 -type f -print >&2
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/idroid-unpacked"
+          unzip -q "$ARCHIVE" -d "$GITHUB_WORKSPACE/idroid-unpacked"
+          echo 'Extracted archive. Top-level entries:'
+          find "$GITHUB_WORKSPACE/idroid-unpacked" -maxdepth 2 -type d -print | head -80
 
       - name: Locate iDroid source root
         id: locate
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/idroid-src"
-          if [[ -f gpu/sources.lock && -f scripts/gpu-sources.sh ]]; then
-            ROOT="$PWD"
-          else
-            mapfile -t LOCKS < <(find . -type f -path '*/gpu/sources.lock' -not -path '*/.git/*' -print)
-            if [[ ${#LOCKS[@]} -ne 1 ]]; then
-              echo 'ERROR: Could not identify exactly one iDroid source root containing gpu/sources.lock.' >&2
-              echo 'Selected repository:' "${{ inputs.idroid_repository }}" >&2
-              echo 'Found:' "${#LOCKS[@]}" 'candidate lock files.' >&2
-              printf '%s\\n' "${LOCKS[@]}" >&2
-              echo 'Set idroid_repository to the repository that contains the iDroid source.' >&2
-              exit 1
-            fi
-            ROOT="$(dirname "$(dirname "${LOCKS[0]}")")"
-            ROOT="$(cd "$ROOT" && pwd)"
+          SEARCH_ROOTS=("$GITHUB_WORKSPACE/idroid-unpacked" "$GITHUB_WORKSPACE/idroid-src")
+          LOCKS=()
+          for SEARCH_ROOT in "${SEARCH_ROOTS[@]}"; do
+            [[ -d "$SEARCH_ROOT" ]] || continue
+            while IFS= read -r LOCK; do LOCKS+=("$LOCK"); done < <(find "$SEARCH_ROOT" -type f -path '*/gpu/sources.lock' -not -path '*/.git/*' -print)
+          done
+          # Also accept an archive whose contents place gpu/ directly at its extraction root.
+          if [[ -f "$GITHUB_WORKSPACE/idroid-unpacked/gpu/sources.lock" ]]; then
+            LOCKS+=("$GITHUB_WORKSPACE/idroid-unpacked/gpu/sources.lock")
           fi
+          # De-duplicate candidate paths.
+          mapfile -t LOCKS < <(printf '%s\n' "${LOCKS[@]}" | awk 'NF && !seen[$0]++')
+          if [[ ${#LOCKS[@]} -ne 1 ]]; then
+            echo 'ERROR: Expected exactly one gpu/sources.lock after extracting the iDroid ZIP.' >&2
+            echo 'Repository: mosadeek2027-netizen/iOS-Adds' >&2
+            echo 'Found:' "${#LOCKS[@]}" 'candidate lock files:' >&2
+            printf '%s\n' "${LOCKS[@]}" >&2
+            exit 1
+          fi
+          ROOT="$(dirname "$(dirname "${LOCKS[0]}")")"
+          ROOT="$(cd "$ROOT" && pwd)"
           test -f "$ROOT/scripts/gpu-sources.sh" || { echo 'ERROR: scripts/gpu-sources.sh is missing beside gpu/sources.lock.' >&2; exit 1; }
           echo "root=$ROOT" >> "$GITHUB_OUTPUT"
           echo "Using iDroid source root: $ROOT"
-          echo "repository=${{ inputs.idroid_repository || github.repository }}" >> "$GITHUB_OUTPUT"
+          echo "repository=${{ inputs.idroid_repository || 'mosadeek2027-netizen/iOS-Adds' }}" >> "$GITHUB_OUTPUT"
 
       - name: Fetch exact pinned metal2vulkan source and apply patches
         shell: bash
@@ -87,7 +108,7 @@ jobs:
 
           {
             echo "source=metal2vulkan"
-            echo "idroid_repository=${{ inputs.idroid_repository || github.repository }}"
+            echo "idroid_repository=${{ inputs.idroid_repository || 'mosadeek2027-netizen/iOS-Adds' }}"
             echo "idroid_ref=${{ inputs.idroid_ref }}"
             echo "upstream_url=$(awk '$1 == "metal2vulkan" { print $2; exit }' gpu/sources.lock)"
             echo "pinned_commit=$PIN"
