@@ -2,6 +2,17 @@ name: Export patched metal2vulkan source
 
 on:
   workflow_dispatch:
+    inputs:
+      idroid_repository:
+        description: 'iDroid GitHub repository (owner/repo)'
+        required: false
+        default: ''
+        type: string
+      idroid_ref:
+        description: 'Branch, tag, or commit of the iDroid repository (leave empty for default branch)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -10,39 +21,57 @@ jobs:
   export:
     name: Fetch pinned source and apply iDroid patches
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - name: Check out this iDroid repository
+      - name: Check out the selected iDroid repository
         uses: actions/checkout@v4
         with:
+          repository: ${{ inputs.idroid_repository || github.repository }}
+          ref: ${{ inputs.idroid_ref }}
+          path: idroid-src
           fetch-depth: 1
 
-      - name: Fetch the exact pinned metal2vulkan source and apply patches
+      - name: Locate iDroid source root
+        id: locate
         shell: bash
         run: |
           set -euo pipefail
+          cd "$GITHUB_WORKSPACE/idroid-src"
+          if [[ -f gpu/sources.lock && -f scripts/gpu-sources.sh ]]; then
+            ROOT="$PWD"
+          else
+            mapfile -t LOCKS < <(find . -type f -path '*/gpu/sources.lock' -not -path '*/.git/*' -print)
+            if [[ ${#LOCKS[@]} -ne 1 ]]; then
+              echo 'ERROR: Could not identify exactly one iDroid source root containing gpu/sources.lock.' >&2
+              echo 'Selected repository:' "${{ inputs.idroid_repository }}" >&2
+              echo 'Found:' "${#LOCKS[@]}" 'candidate lock files.' >&2
+              printf '%s\\n' "${LOCKS[@]}" >&2
+              echo 'Set idroid_repository to the repository that contains the iDroid source.' >&2
+              exit 1
+            fi
+            ROOT="$(dirname "$(dirname "${LOCKS[0]}")")"
+            ROOT="$(cd "$ROOT" && pwd)"
+          fi
+          test -f "$ROOT/scripts/gpu-sources.sh" || { echo 'ERROR: scripts/gpu-sources.sh is missing beside gpu/sources.lock.' >&2; exit 1; }
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          echo "Using iDroid source root: $ROOT"
+          echo "repository=${{ inputs.idroid_repository || github.repository }}" >> "$GITHUB_OUTPUT"
 
-          test -f gpu/sources.lock || {
-            echo 'ERROR: gpu/sources.lock was not found. Run this workflow from the iDroid repository root.' >&2
-            exit 1
-          }
-          test -f scripts/gpu-sources.sh || {
-            echo 'ERROR: scripts/gpu-sources.sh was not found.' >&2
-            exit 1
-          }
+      - name: Fetch exact pinned metal2vulkan source and apply patches
+        shell: bash
+        env:
+          IDROID_ROOT: ${{ steps.locate.outputs.root }}
+        run: |
+          set -euo pipefail
+          cd "$IDROID_ROOT"
 
           echo 'Pinned metal2vulkan entry:'
           awk '$1 == "metal2vulkan" { print; found=1 } END { if (!found) exit 1 }' gpu/sources.lock
 
-          # This script reads gpu/sources.lock, fetches the exact commit, and applies
-          # gpu/patches/metal2vulkan using the repository's own patch machinery.
           bash scripts/gpu-sources.sh metal2vulkan
 
           SRC="${IDROID_GPU_SRC:-work/src}/metal2vulkan"
-          test -d "$SRC/.git" || {
-            echo "ERROR: expected Git working tree at $SRC" >&2
-            exit 1
-          }
+          test -d "$SRC/.git" || { echo "ERROR: expected Git working tree at $SRC" >&2; exit 1; }
 
           PIN="$(awk '$1 == "metal2vulkan" { print $3; exit }' gpu/sources.lock)"
           BASE="$(git -C "$SRC" rev-parse refs/idroid/base)"
@@ -51,17 +80,15 @@ jobs:
           echo "Pinned commit: $PIN"
           echo "Patch base:    $BASE"
           echo "Patched HEAD:  $HEAD"
-          test "$BASE" = "$PIN" || {
-            echo 'ERROR: refs/idroid/base does not match the pinned commit in gpu/sources.lock.' >&2
-            exit 1
-          }
+          test "$BASE" = "$PIN" || { echo 'ERROR: refs/idroid/base does not match gpu/sources.lock.' >&2; exit 1; }
 
-          mkdir -p export/metal2vulkan-patched
-          # Export the complete patched source tree without its .git internals.
-          git -C "$SRC" archive --format=tar HEAD | tar -xf - -C export/metal2vulkan-patched
+          mkdir -p "$GITHUB_WORKSPACE/export/metal2vulkan-patched"
+          git -C "$SRC" archive --format=tar HEAD | tar -xf - -C "$GITHUB_WORKSPACE/export/metal2vulkan-patched"
 
           {
             echo "source=metal2vulkan"
+            echo "idroid_repository=${{ inputs.idroid_repository || github.repository }}"
+            echo "idroid_ref=${{ inputs.idroid_ref }}"
             echo "upstream_url=$(awk '$1 == "metal2vulkan" { print $2; exit }' gpu/sources.lock)"
             echo "pinned_commit=$PIN"
             echo "patch_base=$BASE"
@@ -70,14 +97,14 @@ jobs:
             echo
             echo 'Applied patch commits:'
             git -C "$SRC" log --reverse --format='%H %s' refs/idroid/base..HEAD
-          } > export/metal2vulkan-patched/EXPORT-METADATA.txt
+          } > "$GITHUB_WORKSPACE/export/metal2vulkan-patched/EXPORT-METADATA.txt"
 
-          # Preserve the exact patch series alongside the exported source.
-          if [ -d gpu/patches/metal2vulkan ]; then
-            mkdir -p export/metal2vulkan-patched/idroid-patches
-            cp -a gpu/patches/metal2vulkan/. export/metal2vulkan-patched/idroid-patches/
+          if [[ -d gpu/patches/metal2vulkan ]]; then
+            mkdir -p "$GITHUB_WORKSPACE/export/metal2vulkan-patched/idroid-patches"
+            cp -a gpu/patches/metal2vulkan/. "$GITHUB_WORKSPACE/export/metal2vulkan-patched/idroid-patches/"
           fi
 
+          cd "$GITHUB_WORKSPACE"
           tar -czf metal2vulkan-patched.tar.gz -C export metal2vulkan-patched
           sha256sum metal2vulkan-patched.tar.gz | tee metal2vulkan-patched.tar.gz.sha256
 
