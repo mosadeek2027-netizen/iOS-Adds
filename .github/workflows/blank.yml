@@ -1,133 +1,18 @@
-name: Build Android APK
-
+name: Build APK
 on:
   push:
   workflow_dispatch:
-
-permissions:
-  contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Find and extract ZIP project
-        shell: bash
-        run: |
-          set -e
-
-          ZIP=$(find . -maxdepth 1 -type f -iname "*.zip" | sort | head -n 1)
-
-          if [ -z "$ZIP" ]; then
-            echo "::error::No ZIP file found in repository root"
-            exit 1
-          fi
-
-          echo "Found ZIP: $ZIP"
-
-          rm -rf project
-          mkdir -p project
-
-          unzip -q "$ZIP" -d project
-
-          SETTINGS=$(find project -type f \( \
-            -name "settings.gradle" -o \
-            -name "settings.gradle.kts" \
-          \) | head -n 1)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::No Gradle settings file found inside ZIP"
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS")
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Detected project directory: $PROJECT_DIR"
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.9 }
+      - run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Prepare Android SDK
-        shell: bash
-        run: |
-          set -e
-
-          SDKMANAGER=$(find "$ANDROID_HOME" -type f \
-            -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager not found"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Build Release APK
-        shell: bash
-        run: |
-          set -e
-
-          cd "$PROJECT_DIR"
-
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew --no-daemon assembleRelease
-          else
-            gradle --no-daemon assembleRelease
-          fi
-
-      - name: Collect APK files
-        shell: bash
-        run: |
-          set -e
-
-          mkdir -p output
-
-          find "$PROJECT_DIR" -type f \
-            -path "*/build/outputs/apk/release/*.apk" \
-            -exec cp {} output/ \;
-
-          if [ -z "$(ls output/*.apk 2>/dev/null)" ]; then
-            echo "::error::No release APK was generated"
-            exit 1
-          fi
-
-          ls -lh output/
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Android-APK
-          path: output/*.apk
-          if-no-files-found: error
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}-${{ github.run_attempt }}
-          name: Android APK Build ${{ github.run_number }}
-          body: |
-            Automated Android APK build.
-
-            Generated from the ZIP project uploaded to the repository.
-          files: output/*.apk
-          make_latest: true 
+          name: FortniteView-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
