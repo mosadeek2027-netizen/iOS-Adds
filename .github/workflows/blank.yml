@@ -1,22 +1,26 @@
 name: Build Fortnite View APK
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - FortniteView.zip
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: FortniteView
     steps:
       - uses: actions/checkout@v4
+      - name: Unzip project
+        run: unzip -q FortniteView.zip -d work
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-          build-root-directory: FortniteView
-      - run: gradle assembleDebug --stacktrace
+          build-root-directory: work/FortniteView
+      - name: Build
+        working-directory: work/FortniteView
+        run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: FortniteView-debug-apk
-          path: FortniteView/app/build/outputs/apk/debug/app-debug.apk
+          path: work/FortniteView/app/build/outputs/apk/debug/app-debug.apk
