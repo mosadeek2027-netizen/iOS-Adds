@@ -1,10 +1,11 @@
+
 # Extracts the uploaded source ZIP and builds the Android app with every part
 # (ikernel, fwprep, the GPU path, the speaker's driver, the IPA installer and DNS bridge),
 # as scripts/build-*.sh do by hand, and keeps it as the run's artifact.
 #
-# Two runners build it. `ios`, on an Intel Mac, builds the components that require
-# Xcode and the Metal bundles. `build`, on Linux, builds the remaining components
-# and packages the APK.
+# Two runners build it. `ios`, on an Xcode 27 ARM64 Mac, builds the components
+# that require Xcode and the Metal bundles. `build`, on Linux, builds the remaining
+# components and packages the APK.
 #
 # The iOS build is cached so that unchanged iOS components do not need to be rebuilt.
 
@@ -29,7 +30,7 @@ permissions:
 env:
   RVG_COMMITTED_METALLIBS: 1
   NDK_VERSION: 29.0.14206865
-  XCODE_VERSION: "26.6"
+  XCODE_VERSION: "27.2"
   VERSION_NAME: "0.9-mali-g68"
   VERSION_CODE: "900001"
 
@@ -87,7 +88,7 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -123,6 +124,8 @@ jobs:
           DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
+          DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --find clang
+          test -f "$DEVELOPER_DIR/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/CoreAudio.framework/Headers/AudioServerPlugIn.h"
 
       - uses: actions/cache@v6
         id: bundle
