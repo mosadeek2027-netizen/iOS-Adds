@@ -1,3 +1,4 @@
+
 # Extracts the uploaded source ZIP and builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
 # the IPA installer and DNS bridge), as scripts/build-*.sh do by hand, and keeps it as the run's
 # artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
@@ -35,10 +36,6 @@ on:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/workflows/cache-prune.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
 
-# A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
-# the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
-# none, so each pull request would build the GPU library, Turnip and, on a Mac, the guest's parts
-# for itself. Pushes to main while one builds wait, the newest only: it is the next beta.
 concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -46,13 +43,10 @@ concurrency:
 permissions:
   contents: read
 
-# The metallibs committed in reims-vgpu's working copy, not ones a Mac's Xcode compiles: the path
-# a Linux host always takes, and the Mac's build script then watches nothing of Xcode's, whose
-# paths and times differ from runner to runner (gpu/README.md).
 env:
   RVG_COMMITTED_METALLIBS: 1
   NDK_VERSION: 29.0.14206865
-  XCODE_VERSION: "27.2"
+  XCODE_VERSION: "26.6"
   VERSION_NAME: "0.9-mali-g68"
   VERSION_CODE: "900001"
 
@@ -90,8 +84,6 @@ jobs:
           test -f "$GITHUB_WORKSPACE/scripts/build-apk.sh"
           test -f "$GITHUB_WORKSPACE/gpu/sources.lock"
           echo "Extracted iDroid source from: ${zips[0]}"
-      # git's own list of those files (path, mode, content), so that a renamed source is another
-      # key as a changed one is. Not scripts/gpu-sources.sh: a change to it changes no source.
       - id: key
         shell: bash
         run: |
@@ -109,7 +101,7 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -144,8 +136,6 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
 
-      # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
-      # themselves as well, so that a change to guest/ does not build them again.
       - uses: actions/cache@v6
         id: bundle
         with:
@@ -168,7 +158,6 @@ jobs:
           scripts/gpu-sources.sh reims-vgpu
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
 
-      # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
         run: |
           mkdir -p build/ios
@@ -186,7 +175,6 @@ jobs:
 
   build:
     needs: [ios-kept, ios]
-    # ios skipped is the kept parts found; without this a skipped need skips this.
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
@@ -240,25 +228,12 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
 
-      # The built GPU library, compile helper and headers (build/gpu/dist, ~10 MB with DWARF
-      # stripped): kept per pinned sources, patches and build script. Where it hits (most runs),
-      # the 460 MB Rust target cache, source checkout, rustup and reims-vgpu's build are all
-      # skipped, and only gpu-host.cpp is compiled against the kept library and headers.
       - uses: actions/cache/restore@v6
         id: gpu-dist
         with:
           path: build/gpu/dist
           key: gpu-dist-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
-      # reims-vgpu's build (Rust) is most of the time when gpu-dist misses: its dependencies, its
-      # target directory and the two working copies themselves are kept between runs, per pinned
-      # sources (gpu/sources.lock) and their patches. scripts/gpu-sources.sh is in no key: a
-      # change to it changes no source, and it brings a kept working copy to what it would make
-      # anew. The working copies are kept because cargo goes by the sources' times: a new clone
-      # is newer than a kept target directory, and every crate of the two is built again.
-      # Only main, a tag and a run by hand keep theirs (below): a pull request reads main's and
-      # keeps none of its own, as one is some 460 MB and the pull requests' together would push
-      # main's out of the repository's 10 GB of caches.
       - uses: actions/cache/restore@v6
         id: gpu
         if: steps.gpu-dist.outputs.cache-hit != 'true'
@@ -271,9 +246,6 @@ jobs:
           key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
           restore-keys: gpu-linux-
 
-      # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
-      # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
-      # its notices changed. Only non-PR runs save it (below).
       - uses: actions/cache/restore@v6
         id: driver
         with:
@@ -283,14 +255,6 @@ jobs:
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
         run: |
-          # Working copies kept from another pin or other patches (restore-keys) get the patches
-          # applied anew in place, which leaves the files no patch changed their times. One that
-          # cannot be (kept from before the patches were a series, or a patch that does not
-          # apply) is cloned anew, beside the target directory, which keeps the dependencies' builds.
-          # A kept working copy that matches keeps its index's time: git's reads write it anew, and
-          # reims-vgpu's library is built again (its link, minutes) where the index is newer than
-          # its last build. The same HEAD is the same sources: gpu-sources.sh's commits are the
-          # same from any run.
           IDX=work/src/reims-vgpu/.git/index
           WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
           if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
@@ -307,16 +271,12 @@ jobs:
             scripts/gpu-sources.sh reims-vgpu metal2vulkan
           fi
           cd work/src/reims-vgpu
-          rustup toolchain install   # the one its rust-toolchain.toml names
+          rustup toolchain install
           rustup target add aarch64-linux-android
 
       - name: ikernel
         run: scripts/build.sh
 
-      # What `ios` has just made, or the kept one, which is kept here: saved and read on Linux
-      # alike, and only after `ios` passed. Kept parts that went between ios-kept's look and this
-      # (GitHub drops old caches) leave no artifact to take either, and the download fails: run
-      # it again.
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -341,8 +301,6 @@ jobs:
         if: steps.gpu-dist.outputs.cache-hit != 'true'
         run: |
           scripts/build-gpu.sh lib
-          # Strip DWARF before caching build/gpu/dist: build-apk.sh strips these anyway, and
-          # keeping .dynsym/.symtab lets gpu-host link against the cached library.
           STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
           "$STRIP" --strip-debug build/gpu/dist/lib/libreims_vgpu.so build/gpu/dist/bin/reims-vgpu-compile
       - uses: actions/cache/save@v6
@@ -368,7 +326,6 @@ jobs:
           scripts/gpu-sources.sh libadrenotools mesa
           sudo apt-get update -q
           sudo apt-get install -y -q bison flex glslang-tools
-          # Ubuntu's Meson is older than the one Mesa's meson.build asks for.
           python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
           PATH="$HOME/.local/bin:$PATH" scripts/build-gpu.sh driver
       - uses: actions/cache/save@v6
@@ -396,7 +353,6 @@ jobs:
         id: apk
         run: |
           scripts/build-apk.sh | tee build/apk.log
-          # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
@@ -417,4 +373,3 @@ jobs:
           name: ${{ env.NAME }}
           path: out/
           if-no-files-found: error
-
