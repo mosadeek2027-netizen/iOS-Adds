@@ -1,30 +1,13 @@
+# Extracts the uploaded source ZIP and builds the Android app with every part
+# (ikernel, fwprep, the GPU path, the speaker's driver, the IPA installer and DNS bridge),
+# as scripts/build-*.sh do by hand, and keeps it as the run's artifact.
+#
+# Two runners build it. `ios`, on an Intel Mac, builds the components that require
+# Xcode and the Metal bundles. `build`, on Linux, builds the remaining components
+# and packages the APK.
+#
+# The iOS build is cached so that unchanged iOS components do not need to be rebuilt.
 
-# Extracts the uploaded source ZIP and builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
-# the IPA installer and DNS bridge), as scripts/build-*.sh do by hand, and keeps it as the run's
-# artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
-# once (not a pre-release), which the app's check for new versions offers (UpdateCheck.java).
-#
-# A build of main (a push, or a run by hand) is the beta: the pre-release "beta", its tag
-# moved to the commit, its APK always iDroid-beta.apk, its name "iDroid beta VERSION", from
-# which the app reads the version (UpdateCheck.java) where the user turned on beta builds in
-# the settings.
-#
-# Two runners build it. `ios`, on a Mac, builds what only Xcode's SDKs build: the programs that
-# run inside iOS and macOS (the camera provider, the speaker's driver, the IPA installer and the
-# DNS bridge) and the Metal bundles. `build`, on Linux, builds everything else as a Linux host
-# does (the GPU library with the metallibs committed in reims-vgpu's working copy, gpu/README.md),
-# takes what `ios` made, and packs the APK.
-#
-# The Macs are few and every run waited for one, so what `ios` makes is kept (a cache) under a
-# key of all it is made from: guest/, the scripts that build it, the sources the bundles are made
-# of (the pins, reims-vgpu's patches and gpu/bundle), and this file, which names the Xcode.
-# `ios-kept` looks for it on a Linux runner, and where it is there (most changes touch none of
-# that) `ios` is skipped and `build` takes the kept parts. A new image of the Mac runner (its
-# macOS, its Xcode's build) is only met when one of those files next changes.
-#
-# Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
-# project's key, so a build installs over the last one. Without it (pull requests from forks)
-# a key made for the run signs it; neither a tag nor the beta is released that way.
 name: Build iDroid APK from ZIP
 
 on:
@@ -59,6 +42,7 @@ jobs:
       hit: ${{ steps.kept.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v7
+
       - name: Extract the uploaded iDroid ZIP
         shell: bash
         run: |
@@ -84,6 +68,7 @@ jobs:
           test -f "$GITHUB_WORKSPACE/scripts/build-apk.sh"
           test -f "$GITHUB_WORKSPACE/gpu/sources.lock"
           echo "Extracted iDroid source from: ${zips[0]}"
+
       - id: key
         shell: bash
         run: |
@@ -91,6 +76,7 @@ jobs:
           INPUTS=$(find app guest scripts gpu site -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-${INPUTS}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -101,10 +87,11 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+
       - name: Extract the uploaded iDroid ZIP
         shell: bash
         run: |
@@ -130,6 +117,7 @@ jobs:
           test -f "$GITHUB_WORKSPACE/scripts/build-apk.sh"
           test -f "$GITHUB_WORKSPACE/gpu/sources.lock"
           echo "Extracted iDroid source from: ${zips[0]}"
+
       - name: Xcode
         run: |
           DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
@@ -152,6 +140,7 @@ jobs:
           scripts/build-installer.sh
           scripts/build-dns.sh
           scripts/build-location.sh
+
       - name: Metal bundles
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
@@ -166,6 +155,7 @@ jobs:
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios
+
       - uses: actions/upload-artifact@v7
         with:
           name: ios
@@ -185,6 +175,7 @@ jobs:
       version: ${{ steps.apk.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+
       - name: Extract the uploaded iDroid ZIP
         shell: bash
         run: |
@@ -282,16 +273,19 @@ jobs:
         with:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
+
       - uses: actions/download-artifact@v8
         if: steps.kept.outputs.cache-hit != 'true'
         with:
           name: ios
           path: build/ios
+
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
+
       - name: Camera provider, speaker driver, IPA installer, DNS bridge and Metal bundles (from ios)
         run: |
           tar -xf build/ios/ios.tar -C build
@@ -303,11 +297,13 @@ jobs:
           scripts/build-gpu.sh lib
           STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
           "$STRIP" --strip-debug build/gpu/dist/lib/libreims_vgpu.so build/gpu/dist/bin/reims-vgpu-compile
+
       - uses: actions/cache/save@v6
         if: github.event_name != 'pull_request' && steps.gpu-dist.outputs.cache-hit != 'true'
         with:
           path: build/gpu/dist
           key: ${{ steps.gpu-dist.outputs.cache-primary-key }}
+
       - uses: actions/cache/save@v6
         if: github.event_name != 'pull_request' && steps.gpu-dist.outputs.cache-hit != 'true' && steps.gpu.outputs.cache-hit != 'true'
         with:
@@ -317,6 +313,7 @@ jobs:
             work/src/reims-vgpu
             work/src/metal2vulkan
           key: ${{ steps.gpu.outputs.cache-primary-key }}
+
       - name: GPU host
         run: scripts/build-gpu.sh host
 
@@ -328,6 +325,7 @@ jobs:
           sudo apt-get install -y -q bison flex glslang-tools
           python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
           PATH="$HOME/.local/bin:$PATH" scripts/build-gpu.sh driver
+
       - uses: actions/cache/save@v6
         if: github.event_name != 'pull_request' && steps.driver.outputs.cache-hit != 'true'
         with:
